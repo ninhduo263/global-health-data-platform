@@ -52,6 +52,20 @@ def run_demo(iterations=3, delay_seconds=3):
             autocommit=True,
         )
         print(f"[+] Ket noi thanh cong toi MySQL OLTP ({MYSQL_HOST}:{MYSQL_PORT})")
+        vaccination_columns = get_vaccination_record_columns(mysql_conn)
+        center_ids = get_available_center_ids(mysql_conn)
+        if not center_ids:
+            raise RuntimeError(
+                "vaccination_centers does not contain any valid center_id"
+            )
+        optional_columns = sorted(
+            {"country_code", "batch_number"} & vaccination_columns
+        )
+        print(
+            "[+] Schema vaccination_records: "
+            f"dung cac cot tuy chon {optional_columns or 'khong co'}"
+        )
+        print(f"[+] Center ID hop le: {center_ids}")
     except Exception as e:
         print(f"[-] Khong the ket noi toi MySQL OLTP: {e}")
         return

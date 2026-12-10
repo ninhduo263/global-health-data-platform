@@ -44,6 +44,7 @@ DEFAULT_DWH_URI = (
     f"{os.getenv('POSTGRES_PASSWORD', 'dwh_password')}@postgres-dwh:5432/"
     f"{os.getenv('POSTGRES_DB', 'health_dwh')}"
 )
+CDC_REFRESH_NOTICE_CSS = "#toast-presenter .toast--warning { display: none; }"
 
 ALL_DWH_VIEWS = [
     ("vw_dashboard_cases", "report_date"),
@@ -493,6 +494,7 @@ class SupersetApiClient:
         position_json: dict,
         json_metadata: dict,
         existing_dashboards: dict = None,
+        css_suffix: str = "",
     ) -> int:
         dash_by_slug = (
             existing_dashboards
@@ -509,9 +511,17 @@ class SupersetApiClient:
         }
         if slug in dash_by_slug:
             dash_id = int(dash_by_slug[slug]["id"])
+            if css_suffix:
+                detail = self._raw_request("GET", f"/api/v1/dashboard/{dash_id}")["result"]
+                css = detail.get("css") or ""
+                if css_suffix not in css:
+                    css = "\n".join(filter(None, (css.rstrip(), css_suffix)))
+                payload["css"] = css
             self._raw_request("PUT", f"/api/v1/dashboard/{dash_id}", payload)
             return dash_id
 
+        if css_suffix:
+            payload["css"] = css_suffix
         created = self._raw_request("POST", "/api/v1/dashboard/", payload)
         dash_id = int(created["id"])
         if existing_dashboards is not None:
@@ -683,6 +693,15 @@ def build_json_metadata(chart_ids: list[int], label_colors: dict = None) -> dict
             "scope": {"rootPath": ["ROOT_ID"], "excluded": []},
             "chartsInScope": chart_ids,
         },
+    }
+
+
+def cdc_refresh_metadata(chart_ids: list[int], live_chart_ids: list[int]) -> dict:
+    return {
+        "refresh_frequency": 5,
+        "timed_refresh_immune_slices": [
+            chart_id for chart_id in chart_ids if chart_id not in live_chart_ids
+        ],
     }
 
 
@@ -1705,12 +1724,16 @@ def provision_cdc_patients_dashboard(
         "Béo phì": "#eab308",
     }
     chart_ids = [c["id"] for c in charts]
+    metadata = build_json_metadata(chart_ids, label_colors)
+    live_chart_ids = [c_kpi_pat["id"], c_prov_table["id"], c_rt_table["id"]]
+    metadata.update(cdc_refresh_metadata(chart_ids, live_chart_ids))
     dash_id = client.upsert_dashboard(
         title=title,
         slug="covid19-cdc-patients-vaccination",
         position_json=pos,
-        json_metadata=build_json_metadata(chart_ids, label_colors),
+        json_metadata=metadata,
         existing_dashboards=existing_dashboards,
+        css_suffix=CDC_REFRESH_NOTICE_CSS,
     )
     client.link_slices_to_dashboard(dash_id, chart_ids)
     return dash_id, chart_ids

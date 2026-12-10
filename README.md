@@ -28,7 +28,159 @@ docker compose ps
 Nếu cập nhật từ database volume cũ, chạy lại migration (idempotent) và recreate Airflow / CDC consumer:
 
 ```powershell
+<<<<<<< Updated upstream
 docker compose up -d --force-recreate dwh-migrate cdc-consumer airflow-webserver airflow-scheduler
+=======
+docker compose up -d --force-recreate airflow-webserver airflow-scheduler
+```
+
+## 3. Các luồng dữ liệu
+
+### 3.1. Sơ đồ luồng hoạt động tổng thể
+
+```mermaid
+flowchart LR
+    subgraph SOURCES["Nguồn dữ liệu"]
+        WHO["WHO CSV<br/>COVID-19-global-daily-data.csv"]
+        OWID["OWID CSV/API<br/>COVID-19 history"]
+        OLTP["MySQL OLTP<br/>vaccination_oltp"]
+    end
+
+    subgraph BATCH["Batch pipeline - Apache Airflow"]
+        E1["extract_who_csv<br/>lọc 15 quốc gia<br/>2020-01-01..2023-12-31"]
+        E2["extract_owid_api<br/>snapshot toàn cầu"]
+        E3["extract_mysql_oltp<br/>snapshot bảng OLTP"]
+        M["load_to_minio"]
+        T["transform_and_load_to_dwh<br/>chuẩn hóa + upsert"]
+        K["weekly_covid_kmeans<br/>tổng hợp theo tuần<br/>chuẩn hóa + K-means"]
+    end
+
+    subgraph LAKE["Data Lake - MinIO"]
+        RWHO["raw/who/<execution_date>/who_covid.csv"]
+        ROWID["raw/owid/<execution_date>/owid_covid.csv"]
+        ROLTP["raw/oltp/<execution_date>/*.csv"]
+    end
+
+    subgraph CDC["CDC realtime - MySQL"]
+        DBZ["Debezium Connect<br/>MySQL binlog"]
+        ZK["Zookeeper"]
+        KAFKA["Kafka<br/>health_cdc.* topics"]
+        C["cdc-consumer<br/>manual commit offset"]
+    end
+
+    subgraph DWH["PostgreSQL Data Warehouse - schema dwh"]
+        WHOFACT["fact_who_covid_daily"]
+        CASES["fact_cases<br/>OWID daily"]
+        DIM["dim_country / dim_region / dim_date"]
+        VAXDIM["dim_vaccination_center"]
+        VAXFACT["fact_vaccination"]
+        CLUSTER["fact_weekly_covid_cluster"]
+    end
+
+    subgraph BI["Apache Superset"]
+        VWWHO["vw_who_covid_daily"]
+        VWCASES["vw_dashboard_cases"]
+        VWVAX["vw_dashboard_vaccinations"]
+        VWCLUSTER["vw_weekly_covid_clusters"]
+        DASH["Dashboards / Charts"]
+    end
+
+    WHO --> E1
+    OWID --> E2
+    OLTP --> E3
+    E1 --> M
+    E2 --> M
+    E3 --> M
+    M --> RWHO
+    M --> ROWID
+    M --> ROLTP
+    RWHO --> T
+    ROWID --> T
+    ROLTP -. raw archive .-> T
+    T --> WHOFACT
+    T --> CASES
+    T --> DIM
+    CASES --> K
+    DIM --> K
+    K --> CLUSTER
+
+    OLTP --> DBZ
+    ZK -. coordinate .-> KAFKA
+    DBZ --> KAFKA
+    KAFKA --> C
+    C --> VAXDIM
+    C --> VAXFACT
+
+    WHOFACT --> VWWHO
+    CASES --> VWCASES
+    VAXDIM --> VWVAX
+    VAXFACT --> VWVAX
+    CLUSTER --> VWCLUSTER
+    VWWHO --> DASH
+    VWCASES --> DASH
+    VWVAX --> DASH
+    VWCLUSTER --> DASH
+```
+
+### 3.2. Phân tách batch, CDC và phân tích
+
+| Luồng | Kiểu xử lý | Đầu vào | Đầu ra | Mục đích |
+|---|---|---|---|---|
+| WHO/OWID | Batch theo DAG | CSV/API | MinIO, DWH fact | Nạp snapshot lịch sử |
+| MySQL snapshot | Batch theo DAG | OLTP tables | MinIO raw | Lưu bản chụp phục vụ truy vết |
+| MySQL CDC | Gần thời gian thực | MySQL binlog | Kafka, DWH vaccination | Đồng bộ insert/update/delete |
+| K-means | Batch sau transform | `fact_cases`, `dim_country` | `fact_weekly_covid_cluster` | Phân cụm xu hướng theo quốc gia-tuần |
+| BI | Truy vấn view | PostgreSQL DWH | Superset | Dashboard và phân tích |
+
+- Luồng batch lưu bản raw theo `execution_date`, sau đó nạp WHO vào
+  `fact_who_covid_daily` và OWID vào `fact_cases`.
+- Luồng CDC không thay thế batch snapshot. Debezium đọc binlog của MySQL,
+  Kafka lưu event, còn `cdc-consumer` áp dụng event vào
+  `dim_vaccination_center` và `fact_vaccination`. Offset Kafka chỉ được commit
+  sau khi transaction PostgreSQL thành công.
+- K-means chỉ chạy sau `transform_and_load_to_dwh`. Task tổng hợp ca mắc và tử
+  vong theo tuần, chuẩn hóa theo dân số, tạo các đặc trưng incidence, mortality
+  và biến động ca mắc, sau đó ghi kết quả vào `fact_weekly_covid_cluster`.
+- Superset chỉ đọc các view PostgreSQL; MinIO là vùng lưu raw và không phải
+  nguồn truy vấn trực tiếp của dashboard.
+
+- DAG `health_data_pipeline` tải snapshot OWID để nạp dữ liệu COVID-19 ISO-3 theo quốc gia/ngày vào `dwh.fact_cases`; đồng thời lọc WHO theo danh sách quốc gia và giai đoạn cấu hình, lưu raw lên MinIO rồi nạp số liệu WHO ISO-2 vào `dwh.fact_who_covid_daily`. Hai bảng `vaccination_centers` / `vaccination_records` của MySQL cũng được lưu raw vào MinIO.
+- Nguồn OWID gồm các quốc gia và vùng lãnh thổ có mã quốc gia 3 ký tự, với các trường hợp mắc/tử vong mới, tổng lũy kế và số liệu tiêm chủng. Dữ liệu lịch sử có sẵn từ năm 2020; ngày cuối cùng phụ thuộc snapshot OWID hiện hành (không phải luồng thời gian thực).
+- Debezium phát CDC cho hai bảng MySQL vào Kafka. Connector sử dụng tài khoản replication `oltp_user` (không dùng root); quyền replication được cấp trong `scripts/sql/init-oltp.sql`. Service `cdc-consumer` tự đăng ký/cập nhật connector; connector dùng `snapshot.mode=when_needed` để chụp snapshot ban đầu hoặc chụp lại khi binlog/offset cũ không còn khả dụng (ví dụ sau khi MySQL được tạo lại), rồi tiếp tục theo dõi thay đổi. Consumer upsert/xóa dữ liệu trong `dwh.dim_vaccination_center` và `dwh.fact_vaccination`. Giao dịch được xử lý idempotent; Kafka offset chỉ được commit sau khi transaction DWH thành công.
+- Migration `scripts/sql/upgrade-dwh.sql` chạy an toàn nhiều lần và tạo các bảng CDC cùng view phục vụ BI. View cũng được tạo mới khi PostgreSQL khởi tạo volume lần đầu.
+- MySQL dùng cổng host `3307` vì host đã có dịch vụ chiếm `3306`; các container vẫn kết nối nội bộ qua cổng `3306`.
+
+## 4. Tạo dashboard Superset
+
+Compose tự động tạo database connection **Health DWH** trong Superset với PostgreSQL DWH
+(`postgres-dwh:5432/health_dwh`). Vào **Data → Databases → Health DWH → Explore** để
+kiểm tra các bảng/view trong schema `dwh`. Nếu connection đã tồn tại từ lần chạy trước,
+Compose sẽ cập nhật lại URI để tránh trỏ nhầm `localhost` hoặc database SQLite metadata.
+
+Kết nối database trong Superset bằng PostgreSQL:
+
+| Trường | Giá trị |
+|---|---|
+| Host | `postgres-dwh` |
+| Port | `5432` |
+| Database | `health_dwh` |
+| Username / Password | `dwh_admin` / `dwh_password` |
+
+Trong Superset, vào **Data → Datasets → + Dataset**, chọn database trên, schema `dwh`, rồi thêm các view:
+
+- `vw_dashboard_cases` — dữ liệu ca mắc/tử vong và tiêm chủng OWID theo ngày, quốc gia, khu vực.
+- `vw_who_covid_daily` — dữ liệu WHO theo ngày, mã ISO-2 và WHO region.
+- `vw_dashboard_vaccinations` — số lượt tiêm theo ngày, trung tâm, vaccine và số mũi.
+- `vw_weekly_covid_clusters` — kết quả K-means theo quốc gia/tuần.
+
+Task `weekly_covid_kmeans` chạy sau khi OWID được nạp vào DWH. Task tổng hợp ca mắc/tử vong theo tuần, chuẩn hóa theo dân số, rồi phân cụm theo incidence, mortality và biến động ca so với tuần trước. Mặc định có 4 cụm, cấu hình qua `COVID_KMEANS_CLUSTERS`; kết quả upsert vào `dwh.fact_weekly_covid_cluster`. `cluster_id` được sắp theo mức ca mắc trung bình trên 100.000 dân trong lần chạy. Đây là phân cụm xu hướng, không phải dự báo/cảnh báo tự động.
+
+
+Nếu database volume đã tồn tại trước khi thêm bảng phân cụm, chạy lại migration và khởi động lại Airflow để cài dependency mới:
+
+```powershell
+docker compose up -d --force-recreate dwh-migrate
+>>>>>>> Stashed changes
 docker compose logs --tail 30 dwh-migrate
 ```
 

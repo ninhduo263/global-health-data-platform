@@ -164,10 +164,10 @@ def add_seq_field(paragraph, label: str, fallback_num: str, size_pt=11.0, bold=T
     r_end._r.append(parse_xml(r'<w:fldChar %s w:fldCharType="end"/>' % nsdecls("w")))
 
 
-def add_toc_like_field(doc: Document, title: str, field_instr: str, placeholder_hint: str):
-    doc.add_page_break()
+def add_toc_like_field(doc: Document, title: str, field_instr: str, placeholder_hint: str, page_break_before: bool = True):
     pt = doc.add_paragraph()
     pt.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    pt.paragraph_format.page_break_before = page_break_before
     pt.paragraph_format.space_before = Pt(4)
     pt.paragraph_format.space_after = Pt(10)
     r = pt.add_run(title)
@@ -205,10 +205,9 @@ def set_cell_margins(cell, top=75, bottom=75, left=95, right=95):
 
 
 def add_h1(doc: Document, title: str, page_break: bool = True):
-    if page_break:
-        doc.add_page_break()
     p = doc.add_paragraph(style="Heading 1")
     p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    p.paragraph_format.page_break_before = page_break
     p.paragraph_format.space_before = Pt(4)
     p.paragraph_format.space_after = Pt(10)
     p.paragraph_format.keep_with_next = True
@@ -324,7 +323,10 @@ def add_table(doc: Document, caption_body: str, headers: list[str], rows: list[l
             set_font(r, size_pt=10.2, bold=(c_idx == 0), color=DARK)
 
     sp = doc.add_paragraph()
-    sp.paragraph_format.space_after = Pt(6)
+    sp.paragraph_format.space_before = Pt(0)
+    sp.paragraph_format.space_after = Pt(2)
+    r_sp = sp.add_run("")
+    set_font(r_sp, size_pt=2.0)
 
 
 def clear_headers_and_heading_lines(doc: Document):
@@ -362,17 +364,24 @@ def clear_headers_and_heading_lines(doc: Document):
 
 
 def truncate_body_from_toc(doc: Document):
+    """Giữ nguyên trang bìa PTIT kết thúc đúng tại đoạn có sectPr ('HÀ NỘI, THÁNG 10/2026'),
+    xóa sạch mọi đoạn page-break thừa phía sau để không bao giờ phát sinh trang trắng."""
     body = doc.element.body
     children = list(body)
     cut_idx = None
     for idx, el in enumerate(children):
-        if el.tag == qn("w:p"):
-            txt = "".join(t.text or "" for t in el.findall(f".//{qn('w:t')}")).strip().upper()
-            if txt == "MỤC LỤC":
-                cut_idx = idx
-                break
+        if el.tag == qn("w:p") and el.find(f".//{qn('w:sectPr')}") is not None:
+            cut_idx = idx + 1
+            break
     if cut_idx is None:
-        raise RuntimeError("Không tìm thấy vị trí 'MỤC LỤC' để giữ nguyên trang bìa PTIT.")
+        for idx, el in enumerate(children):
+            if el.tag == qn("w:p"):
+                txt = "".join(t.text or "" for t in el.findall(f".//{qn('w:t')}")).strip().upper()
+                if txt == "MỤC LỤC":
+                    cut_idx = idx
+                    break
+    if cut_idx is None:
+        raise RuntimeError("Không tìm thấy điểm kết thúc trang bìa gốc PTIT.")
     for el in children[cut_idx:]:
         if el.tag == qn("w:sectPr"):
             continue
@@ -396,28 +405,32 @@ def build_report(doc_path: Path, shots_dir: Path, orig_media_dir: Path):
     # ==========================================================================
     # CÁC DANH MỤC ĐẦU BÁO CÁO (MỤC LỤC, BẢNG BIỂU, HÌNH ẢNH, TỪ VIẾT TẮT)
     # ==========================================================================
+    # MỤC LỤC nằm ngay sau section break của trang bìa nên KHÔNG chèn page_break_before
     add_toc_like_field(
         doc,
         "MỤC LỤC",
         'TOC \\o "1-2" \\h \\z \\u',
         "(Nhấn chuột phải → Update Field hoặc chọn Yes khi mở trong Microsoft Word để tự động cập nhật số trang Mục lục.)",
+        page_break_before=False,
     )
     add_toc_like_field(
         doc,
         "DANH MỤC BẢNG BIỂU",
         'TOC \\h \\z \\c "Bảng"',
         "(Nhấn chuột phải → Update Field hoặc chọn Yes khi mở trong Microsoft Word để tự động cập nhật số trang Danh mục Bảng biểu.)",
+        page_break_before=True,
     )
     add_toc_like_field(
         doc,
         "DANH MỤC HÌNH ẢNH",
         'TOC \\h \\z \\c "Hình"',
         "(Nhấn chuột phải → Update Field hoặc chọn Yes khi mở trong Microsoft Word để tự động cập nhật số trang Danh mục Hình ảnh.)",
+        page_break_before=True,
     )
 
-    doc.add_page_break()
     p_abbr = doc.add_paragraph()
     p_abbr.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_abbr.paragraph_format.page_break_before = True
     p_abbr.paragraph_format.space_before = Pt(4)
     p_abbr.paragraph_format.space_after = Pt(8)
     ra = p_abbr.add_run("DANH MỤC CÁC TỪ VIẾT TẮT")
